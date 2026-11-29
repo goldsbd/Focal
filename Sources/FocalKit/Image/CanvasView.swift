@@ -491,11 +491,18 @@ final class CanvasView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
     }
 
     private func layoutTextField() {
-        guard let field = textField, let edit = textEdit else { return }
-        field.sizeToFit()
+        guard let field = textField, let edit = textEdit, let font = field.font else { return }
+        // Measure the live text. sizeToFit() measured the cell's string, which the field editor only hands back
+        // when editing ends, so the box stayed at its minimum width and hid everything past the first letters.
+        let live = (field.currentEditor() as? NSTextView)?.string ?? field.stringValue
+        let measured = (live.isEmpty ? " " : live).boundingRect(with: NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude),
+                                                                 options: [.usesLineFragmentOrigin], attributes: [.font: font])
+        let lines = max(1, live.components(separatedBy: .newlines).count)
+        let lineHeight = ceil(NSLayoutManager().defaultLineHeight(for: font))
         let inset: CGFloat = 2   // NSTextField's text inset, so typed text lines up with the drawn text
         let origin = viewPoint(edit.origin)
-        field.frame = NSRect(x: origin.x - inset, y: origin.y, width: max(field.frame.width + 12, 40), height: field.frame.height)
+        field.frame = NSRect(x: origin.x - inset, y: origin.y, width: max(ceil(measured.width) + 2 * inset + 12, 40),
+                             height: CGFloat(lines) * lineHeight + 2 * inset)
     }
 
     func controlTextDidChange(_ obj: Notification) { layoutTextField() }
