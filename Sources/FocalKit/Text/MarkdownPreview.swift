@@ -54,7 +54,7 @@ final class MarkdownPreview: NSView, WKNavigationDelegate, @preconcurrency NSTex
     func show(markdown: String, fileURL: URL?, zoom: CGFloat, fraction: CGFloat) {
         let started = Date()
         let folder = fileURL?.deletingLastPathComponent()
-        let page = MarkdownRenderer.page(markdown, base: folder)
+        let page = MarkdownRenderer.page(markdown, base: folder, zoom: zoom)
         Log.event(String(format: "markdown rendered %d chars in %.1f ms", markdown.utf16.count, Date().timeIntervalSince(started) * 1000))
         documentURL = fileURL
         pendingFraction = fraction
@@ -86,7 +86,10 @@ final class MarkdownPreview: NSView, WKNavigationDelegate, @preconcurrency NSTex
         pageFile = nil
     }
 
-    func setZoom(_ zoom: CGFloat) { webView.pageZoom = zoom }
+    func setZoom(_ zoom: CGFloat) {
+        webView.pageZoom = zoom
+        webView.evaluateJavaScript("document.documentElement.style.setProperty('--zoom', \(zoom))")
+    }
 
     /// Where the reader is, 0…1 (app-injected JavaScript still runs with page scripts off).
     func scrollFraction() async -> CGFloat {

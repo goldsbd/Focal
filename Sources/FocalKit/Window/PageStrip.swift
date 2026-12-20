@@ -33,7 +33,7 @@ extension PageStripSource {
 /// thumbnails cached by look, so a 1,000-page PDF opens as fast as a 2-page one.
 @MainActor
 final class PageStripController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
-    static let width: CGFloat = 132
+    static let width: CGFloat = 142
     private static let thumbBox = CGSize(width: 104, height: 118)
     private static let rowType = NSPasteboard.PasteboardType("ai.digitalzoo.focal.page-rows")
 
@@ -70,6 +70,7 @@ final class PageStripController: NSViewController, NSTableViewDataSource, NSTabl
         scroll.documentView = table
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
+        scroll.useThickScrollers()
         scroll.autohidesScrollers = true   // fixed-height rows: no wrap/height feedback (unlike the text view)
         scroll.translatesAutoresizingMaskIntoConstraints = false
         background.addSubview(scroll)

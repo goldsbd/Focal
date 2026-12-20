@@ -51,6 +51,7 @@ final class TextViewController: NSViewController, ViewerContent, NSTextViewDeleg
         scrollView.frame = container.bounds
         scrollView.autoresizingMask = [.width, .height]
         scrollView.hasVerticalScroller = true
+        scrollView.useThickScrollers()
         // Never auto-hide: with classic scroll bars (a mouse attached) an appearing/disappearing bar changes the
         // text width by 15 pt mid-layout, lines re-wrap, the height crosses back, and AppKit loops forever inside
         // one layout pass (measured: a 4 KB tqdm log hung Focal at 100% CPU, 1.7 GB). The width is reserved anyway.
@@ -75,6 +76,10 @@ final class TextViewController: NSViewController, ViewerContent, NSTextViewDeleg
             guard let self else { return }
             self.setFontSize(self.fontSize * factor)
         }
+        // Settle the width before the text joins: resized while it's being attached, before the clip view has flipped to
+        // match it, the text landed thousands of points too high (an RTF opened in the middle).
+        scrollView.tile()
+        textView.frame.size.width = scrollView.contentSize.width
         if isRich { configureRich() } else { configurePlain() }
         scrollView.documentView = textView
         container.addSubview(scrollView)
@@ -316,8 +321,7 @@ final class TextViewController: NSViewController, ViewerContent, NSTextViewDeleg
         // bar. Always reserved: with "show scroll bars automatically" the style can flip to classic only after
         // the window is sized (measured: overlay at placement, legacy a moment later), which re-wrapped lines.
         let padding = 2 * (textView.textContainer?.lineFragmentPadding ?? 5)
-        let scroller = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
-        completion(CGSize(width: (columns * charWidth + padding + 2 * Self.inset.width + scroller).rounded(.up),
+        completion(CGSize(width: (columns * charWidth + padding + 2 * Self.inset.width + ThickScroller.width).rounded(.up),
                           height: (lines * lineHeight + 2 * Self.inset.height).rounded(.up)))
     }
 

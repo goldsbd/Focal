@@ -87,9 +87,8 @@ extension TextViewController {
             height = max(260, layout.usedRect(for: container).height)
         }
         let padding = 2 * (textView.textContainer?.lineFragmentPadding ?? 5)
-        let scroller = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
         let m = richMagnification
-        return CGSize(width: ((column + padding + 2 * Self.inset.width) * m + scroller).rounded(.up),
+        return CGSize(width: ((column + padding + 2 * Self.inset.width) * m + ThickScroller.width).rounded(.up),
                       height: ((height + 2 * Self.inset.height) * m).rounded(.up))
     }
 }

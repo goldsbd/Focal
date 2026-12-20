@@ -22,12 +22,13 @@ public enum MarkdownRenderer {
         return addHeadingAnchors(String(cString: html))
     }
 
-    /// `base`: the Markdown file's folder, so relative images and links resolve from there.
-    public static func page(_ markdown: String, base: URL? = nil) -> String {
+    /// `base`: the Markdown file's folder, so relative images and links resolve from there. `zoom`: the web view's
+    /// page zoom, which the scroll bars divide out again to stay one thickness.
+    public static func page(_ markdown: String, base: URL? = nil, zoom: CGFloat = 1) -> String {
         let baseTag = base.map { "<base href=\"\($0.absoluteString.replacingOccurrences(of: "\"", with: "%22"))\">" } ?? ""
         return """
         <!doctype html>
-        <html><head><meta charset="utf-8"><meta name="color-scheme" content="light dark">\(baseTag)
+        <html style="--zoom: \(zoom)"><head><meta charset="utf-8"><meta name="color-scheme" content="light dark">\(baseTag)
         <style>\(css)</style></head>
         <body><article class="markdown">\(body(markdown))</article></body></html>
         """
@@ -67,9 +68,11 @@ public enum MarkdownRenderer {
     // Sizes are in px at pageZoom 1 (16 px body); the window's text-size zoom scales the whole page.
     static let css = """
     :root { color-scheme: light dark; --fg: #1f2328; --muted: #59636e; --bg: #ffffff; --border: #d1d9e0;
-      --soft: #f6f8fa; --code: rgba(129,139,152,.12); --link: #0969da; --mark: #fff8c5; }
+      --soft: #f6f8fa; --code: rgba(129,139,152,.12); --link: #0969da; --mark: #fff8c5;
+      --knob: rgba(0,0,0,.5); --track: rgba(0,0,0,.06); }
     @media (prefers-color-scheme: dark) { :root { --fg: #f0f6fc; --muted: #9198a1; --bg: #0d1117; --border: #3d444d;
-      --soft: #151b23; --code: rgba(101,108,118,.2); --link: #4493f8; --mark: rgba(187,128,9,.15); } }
+      --soft: #151b23; --code: rgba(101,108,118,.2); --link: #4493f8; --mark: rgba(187,128,9,.15);
+      --knob: rgba(255,255,255,.5); --track: rgba(255,255,255,.06); } }
     html { background: var(--bg); }
     body { margin: 0; padding: 28px 36px 48px; color: var(--fg); background: var(--bg);
       font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; word-wrap: break-word; }
@@ -95,6 +98,12 @@ public enum MarkdownRenderer {
     tr:nth-child(2n) { background: var(--soft); }
     img { max-width: 100%; box-sizing: border-box; } mark { background: var(--mark); color: inherit; }
     del { color: var(--muted); } details summary { cursor: pointer; }
+    /* Scroll bars like ThickScroller's, at any page zoom. */
+    ::-webkit-scrollbar { width: calc(26px / var(--zoom)); height: calc(26px / var(--zoom)); }
+    ::-webkit-scrollbar-thumb, ::-webkit-scrollbar-track { border: calc(4.75px / var(--zoom)) solid transparent;
+      border-radius: calc(13px / var(--zoom)); background-clip: padding-box; background-color: var(--track); }
+    ::-webkit-scrollbar-thumb { background-color: var(--knob); min-width: calc(40px / var(--zoom)); min-height: calc(40px / var(--zoom)); }
+    ::-webkit-scrollbar-corner { background: transparent; }
     .footnotes { font-size: .875em; color: var(--muted); border-top: 1px solid var(--border); padding-top: 1em; }
     """
 }

@@ -16,6 +16,14 @@ enum ZoomWheel {
 final class ZoomableTextView: NSTextView {
     var onZoom: ((CGFloat) -> Void)?
 
+    /// Resizing a text view scrolls its first visible character to the very top, so a document showing its top margin
+    /// jumped 22 pt down whenever a new width re-wrapped lines. At the top, stay at the top.
+    override func setFrameSize(_ newSize: NSSize) {
+        let atTop = enclosingScrollView.map { $0.documentView === self && $0.contentView.bounds.minY <= 0 } ?? false
+        super.setFrameSize(newSize)
+        if atTop, let clip = enclosingScrollView?.contentView, clip.bounds.minY > 0 { scroll(NSPoint(x: clip.bounds.minX, y: 0)) }
+    }
+
     override func scrollWheel(with event: NSEvent) {
         if let factor = ZoomWheel.factor(for: event) { onZoom?(factor) } else { super.scrollWheel(with: event) }
     }

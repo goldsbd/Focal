@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 /// thumbnails made off the main thread and cached, so a folder of hundreds of photos stays quick.
 @MainActor
 final class FileSidebarController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
-    static let width: CGFloat = 200
+    static let width: CGFloat = 210
     private static let thumbSize = CGSize(width: 168, height: 112)
 
     private(set) var files: [URL] = []
@@ -40,6 +40,7 @@ final class FileSidebarController: NSViewController, NSTableViewDataSource, NSTa
         scroll.documentView = table
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
+        scroll.useThickScrollers()
         scroll.autohidesScrollers = true   // fixed-height rows: no wrap/height feedback (unlike the text view)
         scroll.translatesAutoresizingMaskIntoConstraints = false
         background.addSubview(scroll)
