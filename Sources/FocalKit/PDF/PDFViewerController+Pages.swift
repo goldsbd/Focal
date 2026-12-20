@@ -105,6 +105,7 @@ final class PDFSidePanel: NSViewController, NSOutlineViewDataSource, NSOutlineVi
         outlineScroll.documentView = outlineView
         outlineScroll.drawsBackground = false
         outlineScroll.hasVerticalScroller = true
+        outlineScroll.useThickScrollers()
         for v in [picker, strip.view, outlineScroll] {
             v.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(v)

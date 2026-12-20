@@ -7,11 +7,11 @@ private struct NoteBox: @unchecked Sendable { let note: Notification }
 /// PDF window content: PDFKit's view (text selection, links, form filling, pinch zoom) with a page panel,
 /// search, markup and page editing around it. The plain wheel scrolls; ⌘-scroll and pinch zoom.
 final class PDFViewerController: NSViewController, ViewerContent, NSMenuItemValidation, NSToolbarItemValidation {
-    static let sidePanelWidth: CGFloat = 168
+    static let sidePanelWidth: CGFloat = 178
 
     let document: PDFFileDocument
     let markup: MarkupState
-    let pdfView = PDFView()
+    let pdfView = ToolPDFView()
     let overlay = PDFOverlayView()
     let sidePanel = PDFSidePanel()
     private(set) var sidePanelVisible = false
@@ -34,6 +34,8 @@ final class PDFViewerController: NSViewController, ViewerContent, NSMenuItemVali
     var selectedMark: (annotation: PDFAnnotation, page: PDFPage)? { didSet { overlay.needsDisplay = true } }
     var pendingCrop: (page: PDFPage, rect: CGRect)? { didSet { overlay.needsDisplay = true } }
     var textEditor: PDFTextEditor?
+    /// Space is down: any tool but the hand drags the page until it's let go.
+    var spaceHeld = false { didSet { if spaceHeld != oldValue { refreshCursor() } } }
 
     init(document: PDFFileDocument, markup: MarkupState) {
         self.document = document
@@ -51,7 +53,8 @@ final class PDFViewerController: NSViewController, ViewerContent, NSMenuItemVali
 
     func markupHint(for tool: MarkupState.Tool) -> String? {
         switch tool {
-        case .select: "Select text · click a mark to select it, drag to move · Delete removes · double-click edits"
+        case .select: "Drag to move the page · click a mark to select it · Delete removes · double-click edits"
+        case .selectText: "Drag over text to select it · ⌘C copies"
         case .highlighter, .underline, .strikeout: "Select text to mark it"
         case .text: "Click to type · Return finishes · ⌥Return new line"
         case .note: "Click to add a note · double-click a note to read or edit it"
@@ -70,6 +73,8 @@ final class PDFViewerController: NSViewController, ViewerContent, NSMenuItemVali
         pdfView.autoScales = true
         pdfView.backgroundColor = .underPageBackgroundColor
         pdfView.document = document.pdf
+        pdfView.controller = self
+        pdfView.documentView?.enclosingScrollView?.useThickScrollers()   // PDFKit keeps this scroll view for the view's life
         root.addSubview(pdfView)
         let leading = pdfView.leadingAnchor.constraint(equalTo: root.leadingAnchor)
         pdfLeading = leading
@@ -79,10 +84,18 @@ final class PDFViewerController: NSViewController, ViewerContent, NSMenuItemVali
             pdfView.topAnchor.constraint(equalTo: root.topAnchor),
             pdfView.bottomAnchor.constraint(equalTo: root.bottomAnchor),
         ])
-        overlay.frame = pdfView.bounds
-        overlay.autoresizingMask = [.width, .height]
+        // Above the PDF view, never inside it: PDFView's own gesture recognizers get a subview's drags first. Once
+        // PDFKit had found a table on the page (a second or two after opening) its table-cell drag took them, so the
+        // hand and every drawing tool selected text instead.
         overlay.controller = self
-        pdfView.addSubview(overlay)
+        overlay.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(overlay)
+        NSLayoutConstraint.activate([
+            overlay.leadingAnchor.constraint(equalTo: pdfView.leadingAnchor),
+            overlay.trailingAnchor.constraint(equalTo: pdfView.trailingAnchor),
+            overlay.topAnchor.constraint(equalTo: pdfView.topAnchor),
+            overlay.bottomAnchor.constraint(equalTo: pdfView.bottomAnchor),
+        ])
 
         message.isHidden = true
         message.alignment = .center
@@ -163,6 +176,10 @@ final class PDFViewerController: NSViewController, ViewerContent, NSMenuItemVali
         on(MarkupState.didChange, markup) { [weak self] note in
             guard MarkupState.property(of: note) == .tool || MarkupState.property(of: note) == .visible else { return }
             self?.toolChanged()
+        }
+        on(NSWindow.didResignKeyNotification, nil) { [weak self] note in
+            // The key-up goes to whatever took the keyboard: don't leave the page stuck to the pointer.
+            if let self, note.object as? NSWindow === self.view.window { self.spaceHeld = false }
         }
         // ⌘-scroll zooms at the pointer (PDFView's own scroll view would only scroll).
         if let m = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel, handler: { [weak self] event in
@@ -327,7 +344,7 @@ final class PDFViewerController: NSViewController, ViewerContent, NSMenuItemVali
         }
         let margin: CGFloat = 24   // page break shadow and gutters
         let panel = sidePanelVisible || document.pdf.pageCount > 1 ? Self.sidePanelWidth : 0
-        completion(CGSize(width: size.width + margin + panel + NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy),
+        completion(CGSize(width: size.width + margin + panel + ThickScroller.width,
                           height: size.height + margin))
     }
 
@@ -470,6 +487,10 @@ final class PDFViewerController: NSViewController, ViewerContent, NSMenuItemVali
             item.state = pdfView.displayMode.rawValue == item.tag ? .on : .off
         case #selector(actualSize(_:)):
             item.title = "Actual Size"
+        case #selector(useHandTool(_:)):
+            item.state = activeTool == .select ? .on : .off
+        case #selector(useTextTool(_:)):
+            item.state = activeTool == .selectText ? .on : .off
         default:
             break
         }
@@ -492,7 +513,7 @@ final class PDFViewerController: NSViewController, ViewerContent, NSMenuItemVali
         case #selector(previousPage(_:)):
             return open && pdfView.canGoToPreviousPage
         case #selector(goToPage(_:)), #selector(togglePageStrip(_:)), #selector(zoomIn(_:)), #selector(zoomOut(_:)),
-             #selector(zoomToFit(_:)), #selector(actualSize(_:)), #selector(setPDFDisplayMode(_:)), #selector(performFindPanelAction(_:)):
+             #selector(useHandTool(_:)), #selector(useTextTool(_:)), #selector(zoomToFit(_:)), #selector(actualSize(_:)), #selector(setPDFDisplayMode(_:)), #selector(performFindPanelAction(_:)):
             return open
         case #selector(deleteBackward(_:)), #selector(delete(_:)):
             return selectedMark != nil

@@ -124,7 +124,9 @@ enum UITestDriver {
             let known: [(String, NSEvent.ModifierFlags)] = [("command", .command), ("shift", .shift), ("option", .option)]
             let mods = known.reduce(into: NSEvent.ModifierFlags()) { flags, pair in if names.contains(pair.0) { flags.insert(pair.1) } }
             Log.event("UITEST key \(chars.debugDescription) mods=\(names) active=\(NSApp.isActive) key=\(window.isKeyWindow)")
-            for type in [NSEvent.EventType.keyDown, .keyUp] {
+            // "phase": "down" or "up" holds a key across steps (Space to pan).
+            let phases: [NSEvent.EventType] = switch step["phase"] as? String { case "down": [.keyDown]; case "up": [.keyUp]; default: [.keyDown, .keyUp] }
+            for type in phases {
                 if let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: mods, timestamp: ProcessInfo.processInfo.systemUptime,
                                             windowNumber: window.windowNumber, context: nil, characters: chars,
                                             charactersIgnoringModifiers: chars, isARepeat: false,

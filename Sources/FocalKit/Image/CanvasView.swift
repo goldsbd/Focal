@@ -217,7 +217,7 @@ final class CanvasView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
         case .none:
             return
         case .panning(let start, let origin):
-            pan(from: start, origin: origin, to: event.locationInWindow)
+            enclosingScrollView?.pan(from: start, origin: origin, to: event.locationInWindow)
             return
         case .creating(let start):
             guard var a = live else { return }
@@ -306,16 +306,6 @@ final class CanvasView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
         guard let clip = enclosingScrollView?.contentView else { return }
         drag = .panning(start: event.locationInWindow, origin: clip.bounds.origin)
         NSCursor.closedHand.set()
-    }
-
-    private func pan(from start: NSPoint, origin: NSPoint, to current: NSPoint) {
-        guard let scroll = enclosingScrollView else { return }
-        let clip = scroll.contentView
-        let m = scroll.magnification
-        // Window y grows upward, the document is flipped: dragging up reveals what is below.
-        let target = NSPoint(x: origin.x - (current.x - start.x) / m, y: origin.y + (current.y - start.y) / m)
-        clip.scroll(to: clip.constrainBoundsRect(NSRect(origin: target, size: clip.bounds.size)).origin)
-        scroll.reflectScrolledClipView(clip)
     }
 
     private func topAnnotation(at p: CGPoint, tolerance: CGFloat) -> Annotation? {

@@ -9,16 +9,19 @@ extension UITestDriver {
         let pageIndex = step["page"] as? Int ?? 0
         switch op {
         case "pdfDrag":
-            // Like a person's drag: down, twelve moves, up, at fixed window positions.
+            // Like a person's drag: down, twelve moves, up, at fixed window positions. "button": "middle" for that button.
+            let middle = step["button"] as? String == "middle"
             guard let page = pdf.document.pdf.page(at: pageIndex) else { return true }
             reveal(pagePoint(step["from"]), pagePoint(step["to"]), on: page, in: pdf)
             let from = windowPoint(pagePoint(step["from"]), on: page, in: pdf), to = windowPoint(pagePoint(step["to"]), on: page, in: pdf)
-            post(.leftMouseDown, at: from, in: pdf)
+            post(middle ? .otherMouseDown : .leftMouseDown, at: from, in: pdf)
             for i in 1...12 {
                 let t = CGFloat(i) / 12
-                post(.leftMouseDragged, at: NSPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t), in: pdf)
+                post(middle ? .otherMouseDragged : .leftMouseDragged, at: NSPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t), in: pdf)
             }
-            post(.leftMouseUp, at: to, in: pdf)
+            post(middle ? .otherMouseUp : .leftMouseUp, at: to, in: pdf)
+        case "pdfZoom":
+            pdf.pdfView.scaleFactor = step["scale"] as? Double ?? 1
         case "pdfClick":
             guard let page = pdf.document.pdf.page(at: pageIndex) else { return true }
             reveal(pagePoint(step["at"]), pagePoint(step["at"]), on: page, in: pdf)
@@ -99,6 +102,13 @@ extension UITestDriver {
             "pdfActiveTool": pdf.activeTool.rawValue,
             "pdfKeyWindow": pdf.view.window?.isKeyWindow ?? false,
         ]
+        if let scroll = pdf.pdfView.documentView?.enclosingScrollView {
+            d["pdfScroll"] = [Double(scroll.contentView.bounds.minX), Double(scroll.contentView.bounds.minY)]
+            d["pdfClip"] = rect(scroll.contentView.frame)
+            d["pdfScrollBars"] = [scroll.verticalScroller, scroll.horizontalScroller].compactMap { $0 }.map { bar -> [String: Any] in
+                ["class": "\(type(of: bar))", "hidden": bar.isHidden, "frame": rect(bar.frame), "knob": rect(bar.rect(for: .knob))]
+            }
+        }
         d["pdfPages"] = (0..<doc.pageCount).compactMap { i -> [String: Any]? in
             guard let page = doc.page(at: i) else { return nil }
             return [

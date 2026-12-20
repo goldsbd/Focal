@@ -4,38 +4,68 @@ import PDFKit
 extension MarkupState.Tool {
     /// Tools that mark text PDFKit has selected rather than drawing.
     var marksText: Bool { self == .highlighter || self == .underline || self == .strikeout }
+    /// Tools whose drag is PDFKit's text selection.
+    var selectsText: Bool { marksText || self == .selectText }
+    /// Reading tools: they work with the Markup bar hidden and in PDFs that can't be marked up.
+    var readsOnly: Bool { self == .select || self == .selectText }
 }
 
 /// A drag in progress, in page coordinates.
 struct PDFInteraction {
-    enum Kind { case none, stroke([CGPoint]), shape(start: CGPoint, end: CGPoint), moving(start: CGPoint, original: CGRect) }
+    enum Kind {
+        case none, stroke([CGPoint]), shape(start: CGPoint, end: CGPoint), moving(start: CGPoint, original: CGRect)
+        case panning(start: NSPoint, origin: NSPoint)   // window points; the clip view's origin then
+    }
     var kind: Kind = .none
     var page: PDFPage?
 }
 
-/// Draws marks in progress, the selected mark and the crop area over the PDF. It takes the mouse only while a
-/// drawing tool is picked or a mark is under the pointer, so text selection, links and form fields still work.
+/// PDFKit's view with the pointer and the keyboard following the window's tool.
+final class ToolPDFView: PDFView {
+    weak var controller: PDFViewerController?
+
+    /// PDFKit asks for a pointer on every mouse move (an I-beam over any text, whatever the tool).
+    override func setCursorFor(_ area: PDFAreaOfInterest) {
+        if let cursor = controller?.toolCursor(over: area) { cursor.set() } else { super.setCursorFor(area) }
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if controller?.toolKeyDown(event) != true { super.keyDown(with: event) }
+    }
+
+    override func keyUp(with event: NSEvent) {
+        if event.keyCode == 49, controller?.spaceHeld == true { controller?.spaceHeld = false } else { super.keyUp(with: event) }
+    }
+}
+
+/// Draws marks in progress, the selected mark and the crop area over the PDF. It takes the mouse for the hand and
+/// the drawing tools; text selection, form fields, the scroll bars and everything but clicks stay PDFKit's.
 final class PDFOverlayView: NSView {
     weak var controller: PDFViewerController?
 
-    override var isFlipped: Bool { superview?.isFlipped ?? false }   // same coordinates as the PDF view
+    override var isFlipped: Bool { controller?.pdfView.isFlipped ?? false }   // same frame and coordinates as the PDF view
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard let controller, !isHidden, frame.contains(point) else { return nil }
         if let inner = super.hitTest(point), inner !== self { return inner }   // the text box being typed in
-        return controller.overlayTakesMouse(at: convert(point, from: superview)) ? self : nil
+        return controller.overlayTakesMouse(at: convert(point, from: superview), for: NSApp.currentEvent) ? self : nil
     }
 
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    /// The first click on a background window may already drag the page, but not follow a link.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        guard let event, let controller else { return true }
+        return controller.link(at: convert(event.locationInWindow, from: nil)) == nil
+    }
     override func mouseDown(with event: NSEvent) { controller?.markupMouse(.down, event) }
     override func mouseDragged(with event: NSEvent) { controller?.markupMouse(.dragged, event) }
     override func mouseUp(with event: NSEvent) { controller?.markupMouse(.up, event) }
     override func scrollWheel(with event: NSEvent) {
         controller?.pdfView.documentView?.enclosingScrollView?.scrollWheel(with: event)
     }
-    override func resetCursorRects() {
-        if let tool = controller?.activeTool, tool != .select, !tool.marksText { addCursorRect(bounds, cursor: tool == .text ? .iBeam : .crosshair) }
-    }
+    // Middle button pans with every tool, as it does over a picture.
+    override func otherMouseDown(with event: NSEvent) { controller?.markupMouse(.down, event) }
+    override func otherMouseDragged(with event: NSEvent) { controller?.markupMouse(.dragged, event) }
+    override func otherMouseUp(with event: NSEvent) { controller?.markupMouse(.up, event) }
     override func draw(_ dirtyRect: NSRect) { controller?.drawOverlay() }
 }
 
@@ -143,9 +173,27 @@ enum PDFMarks {
         return a
     }
 
+    /// Where each line of selected text sits. Dragging over a table PDFKit has found gives a selection that knows its
+    /// characters but not their place (null bounds, so nothing was highlighted), and that page places no characters any
+    /// more, nor does a copy of it (macOS 27.3). The same characters on a freshly parsed copy of the page (8 ms) have
+    /// their boxes.
+    static func lineBoxes(of selection: PDFSelection) -> [(page: PDFPage, box: CGRect)] {
+        var parsed: [PDFPage: PDFDocument] = [:]
+        return selection.selectionsByLine().flatMap { line in
+            line.pages.flatMap { page -> [(page: PDFPage, box: CGRect)] in
+                let box = line.bounds(for: page)
+                guard box.isNull else { return [(page, box)] }
+                if parsed[page] == nil { parsed[page] = page.dataRepresentation.flatMap { PDFDocument(data: $0) } }
+                guard let fresh = parsed[page]?.page(at: 0) else { return [] }
+                return (0..<line.numberOfTextRanges(on: page))
+                    .compactMap { fresh.selection(for: line.range(at: $0, on: page))?.bounds(for: fresh) }
+                    .filter { !$0.isNull }.map { (page, $0) }
+            }
+        }
+    }
+
     /// One line of selected text: the highlight (or underline, strike-through) covers exactly that line.
-    static func textMarkup(_ line: PDFSelection, on page: PDFPage, type: PDFAnnotationSubtype, color: NSColor) -> PDFAnnotation? {
-        let b = line.bounds(for: page)
+    static func textMarkup(_ b: CGRect, type: PDFAnnotationSubtype, color: NSColor) -> PDFAnnotation? {
         guard b.width > 0, b.height > 0 else { return nil }
         let a = PDFAnnotation(bounds: b, forType: type, withProperties: nil)
         a.quadrilateralPoints = [NSPoint(x: 0, y: b.height), NSPoint(x: b.width, y: b.height), .zero, NSPoint(x: b.width, y: 0)].map { NSValue(point: $0) }
@@ -182,11 +230,17 @@ enum PDFMarks {
 }
 
 extension PDFViewerController {
-    /// What the mouse does now: the picked tool while the Markup bar shows, otherwise select (text, marks).
-    var activeTool: MarkupState.Tool { markup.isVisible && document.canAnnotate ? markup.tool : .select }
+    /// What the mouse does now: the picked tool; only the hand and text selection without the Markup bar.
+    var activeTool: MarkupState.Tool {
+        markup.tool.readsOnly || (markup.isVisible && document.canAnnotate) ? markup.tool : .select
+    }
+
+    /// Tools ▸ Move with Hand / Select Text: there with the Markup bar hidden and in read-only PDFs too.
+    @objc func useHandTool(_ sender: Any?) { markup.tool = .select }
+    @objc func useTextTool(_ sender: Any?) { markup.tool = .selectText }
 
     func toolChanged() {
-        overlay.window?.invalidateCursorRects(for: overlay)
+        refreshCursor()
         if markup.tool != .crop { pendingCrop = nil }
         if activeTool.marksText { markSelectedText() }   // text already selected: picking the tool marks it
         overlay.needsDisplay = true
@@ -199,7 +253,7 @@ extension PDFViewerController {
 
     /// The topmost mark (not a form field or link) under a point in the view.
     func markHit(at point: NSPoint) -> (annotation: PDFAnnotation, page: PDFPage)? {
-        guard let page = pdfView.page(for: point, nearest: false) else { return nil }
+        guard document.canAnnotate, let page = pdfView.page(for: point, nearest: false) else { return nil }
         let p = pdfView.convert(point, to: page)
         let tolerance = 4 / max(pdfView.scaleFactor, 0.01)
         guard let hit = page.annotations.reversed().first(where: { PDFMarks.isMarkup($0) && $0.bounds.insetBy(dx: -tolerance, dy: -tolerance).contains(p) })
@@ -207,12 +261,85 @@ extension PDFViewerController {
         return (hit, page)
     }
 
-    func overlayTakesMouse(at point: NSPoint) -> Bool {
-        guard !document.pdf.isLocked else { return false }
+    /// A link or form field under a point in the view.
+    private func annotation(_ type: String, at point: NSPoint) -> PDFAnnotation? {
+        guard let page = pdfView.page(for: point, nearest: false) else { return nil }
+        let p = pdfView.convert(point, to: page)
+        return page.annotations.last { $0.type == type && $0.bounds.contains(p) }
+    }
+
+    func link(at point: NSPoint) -> PDFAnnotation? { annotation("Link", at: point) }
+
+    private func isOverScrollBar(_ point: NSPoint) -> Bool {
+        guard let scroll = pdfView.documentView?.enclosingScrollView else { return false }
+        return [scroll.verticalScroller, scroll.horizontalScroller].contains { bar in
+            guard let bar, bar.superview != nil, !bar.isHidden else { return false }
+            return bar.convert(bar.bounds, to: pdfView).contains(point)
+        }
+    }
+
+    func overlayTakesMouse(at point: NSPoint, for event: NSEvent?) -> Bool {
+        guard !document.pdf.isLocked, !isOverScrollBar(point) else { return false }
+        if event?.type == .otherMouseDown { return true }
+        // Only plain clicks and drags: the wheel, pinches and the right-click menu go straight to PDFKit.
+        guard let event, event.type == .leftMouseDown, !event.modifierFlags.contains(.control) else { return false }
+        if spaceHeld { return true }
         let tool = activeTool
-        if tool.marksText { return false }
-        if tool == .select { return markHit(at: point) != nil }
+        if tool.selectsText { return false }
+        if tool == .select { return markHit(at: point) != nil || annotation("Widget", at: point) == nil }
         return pdfView.page(for: point, nearest: false) != nil
+    }
+
+    // MARK: Hand
+
+    /// The tool's pointer; nil leaves it to PDFKit (text selection, the pointing hand over links, form fields).
+    func toolCursor(over area: PDFAreaOfInterest) -> NSCursor? {
+        if case .panning = interaction.kind { return .closedHand }
+        if let window = view.window, isOverScrollBar(pdfView.convert(window.mouseLocationOutsideOfEventStream, from: nil)) { return .arrow }
+        if spaceHeld { return .openHand }
+        switch activeTool {
+        case .select: return area.isDisjoint(with: [.linkArea, .controlArea, .textFieldArea]) ? .openHand : nil
+        case let tool where tool.selectsText: return nil
+        case .text: return .iBeam
+        default: return .crosshair
+        }
+    }
+
+    /// The tool changed under a still pointer.
+    func refreshCursor() {
+        guard let window = view.window else { return }
+        let p = pdfView.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        if pdfView.visibleRect.contains(p) { pdfView.setCursorFor(pdfView.areaOfInterest(for: p)) }
+    }
+
+    /// Space held pans with any tool but the hand (which pans anyway, so there Space pages down as PDFKit does),
+    /// Delete removes the selected mark, Return crops (PDFView keeps both to itself), and the letters in the Markup
+    /// bar's tooltips pick tools. True when the key was used.
+    func toolKeyDown(_ event: NSEvent) -> Bool {
+        guard event.modifierFlags.isDisjoint(with: [.command, .control, .option]) else { return false }
+        switch event.keyCode {
+        case 49 where activeTool != .select: spaceHeld = true; return true
+        case 51 where selectedMark != nil, 117 where selectedMark != nil: deleteSelectedMark(); return true
+        case 36 where pendingCrop != nil, 76 where pendingCrop != nil: cropToSelection(nil); return true
+        default: break
+        }
+        guard let ch = event.charactersIgnoringModifiers?.lowercased().first,
+              let tool = markupTools.first(where: { $0.shortcut == ch }),
+              tool.readsOnly || (markup.isVisible && document.canAnnotate) else { return false }
+        markup.tool = tool
+        return true
+    }
+
+    private func beginPan(_ event: NSEvent) {
+        guard let clip = pdfView.documentView?.enclosingScrollView?.contentView else { return }
+        interaction.kind = .panning(start: event.locationInWindow, origin: clip.bounds.origin)
+        NSCursor.closedHand.set()
+    }
+
+    /// The hand clicked without dragging: follow a link, otherwise drop the text selection (as PDFKit does).
+    private func handClicked(at point: NSPoint) {
+        guard let link = link(at: point) else { pdfView.clearSelection(); return }
+        if let destination = link.destination { pdfView.go(to: destination) } else if let action = link.action { pdfView.perform(action) }
     }
 
     enum MousePhase { case down, dragged, up }
@@ -225,11 +352,12 @@ extension PDFViewerController {
             guard let page = pdfView.page(for: p, nearest: true) else { return }
             let pp = pdfView.convert(p, to: page)
             interaction = PDFInteraction(kind: .none, page: page)
+            if spaceHeld || event.type == .otherMouseDown { beginPan(event); return }
             let hit = markHit(at: p)
             switch activeTool {
             case .select:
                 selectedMark = hit
-                guard let hit else { return }
+                guard let hit else { beginPan(event); return }
                 if event.clickCount == 2 { edit(hit); return }
                 interaction.kind = .moving(start: pp, original: hit.annotation.bounds)
             case .pen:
@@ -256,12 +384,17 @@ extension PDFViewerController {
             case .moving(let start, let original):
                 selectedMark?.annotation.bounds = original.offsetBy(dx: pp.x - start.x, dy: pp.y - start.y)
                 pdfView.annotationsChanged(on: page)
+            case .panning(let start, let origin):
+                pdfView.documentView?.enclosingScrollView?.pan(from: start, origin: origin, to: event.locationInWindow)
             case .none:
                 break
             }
             overlay.needsDisplay = true
         case .up:
+            if case .panning(let start, _) = interaction.kind, event.type == .leftMouseUp, !spaceHeld, activeTool == .select,
+               hypot(event.locationInWindow.x - start.x, event.locationInWindow.y - start.y) < 3 { handClicked(at: p) }
             finishDrag()
+            refreshCursor()
             overlay.needsDisplay = true
         }
     }
@@ -308,7 +441,7 @@ extension PDFViewerController {
             }
         case .moving(_, let original):
             if let mark = selectedMark { document.moved(mark.annotation, on: mark.page, from: original) }
-        case .none:
+        case .panning, .none:
             break
         }
     }
@@ -322,10 +455,8 @@ extension PDFViewerController {
         let name = tool == .underline ? "Underline" : tool == .strikeout ? "Strike Through" : "Highlight"
         var color = markup.color.nsColor
         if type == .highlight, markup.color == RGBAColor.palette.first?.color { color = .systemYellow }   // red highlights read badly
-        for line in selection.selectionsByLine() {
-            for page in line.pages {
-                if let mark = PDFMarks.textMarkup(line, on: page, type: type, color: color) { document.add(mark, to: page, name: name) }
-            }
+        for (page, box) in PDFMarks.lineBoxes(of: selection) {
+            if let mark = PDFMarks.textMarkup(box, type: type, color: color) { document.add(mark, to: page, name: name) }
         }
         pdfView.clearSelection()
     }
@@ -414,6 +545,7 @@ extension PDFViewerController {
         let scroll = NSTextView.scrollableTextView()
         scroll.frame = NSRect(x: 0, y: 0, width: 320, height: 120)
         scroll.borderType = .bezelBorder
+        scroll.useThickScrollers()
         let textView = scroll.documentView as? NSTextView
         textView?.string = text
         textView?.font = .systemFont(ofSize: 13)

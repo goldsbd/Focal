@@ -8,16 +8,17 @@ final class MarkupState {
 
     enum Tool: String, CaseIterable {
         case select, pen, highlighter, line, arrow, rectangle, ellipse, text, counter, redact, crop
-        case underline, strikeout, note, signature   // PDF only
+        case selectText, underline, strikeout, note, signature   // PDF only
 
         /// The Markup bar for pictures and for PDFs (text markup, notes and signatures need a PDF's text and pages).
         static let imageTools: [Tool] = [.select, .pen, .highlighter, .line, .arrow, .rectangle, .ellipse, .text, .counter, .redact, .crop]
-        static let pdfTools: [Tool] = [.select, .highlighter, .underline, .strikeout, .pen, .line, .arrow, .rectangle, .ellipse,
+        static let pdfTools: [Tool] = [.select, .selectText, .highlighter, .underline, .strikeout, .pen, .line, .arrow, .rectangle, .ellipse,
                                        .text, .note, .signature, .redact, .crop]
 
         var symbol: String {
             switch self {
             case .select: "hand.raised"
+            case .selectText: "character.cursor.ibeam"
             case .pen: "scribble"
             case .highlighter: "highlighter"
             case .line: "line.diagonal"
@@ -38,6 +39,7 @@ final class MarkupState {
         var label: String {
             switch self {
             case .select: "Move / Select"
+            case .selectText: "Select Text"
             case .pen: "Pen"
             case .highlighter: "Highlighter"
             case .line: "Line"
@@ -58,6 +60,7 @@ final class MarkupState {
         var shortcut: Character {
             switch self {
             case .select: "v"
+            case .selectText: "i"
             case .pen: "p"
             case .highlighter: "h"
             case .line: "l"
@@ -86,7 +89,7 @@ final class MarkupState {
             case .text: .text
             case .counter: .counter
             case .redact: .redact
-            case .select, .crop, .underline, .strikeout, .note, .signature: nil
+            case .select, .selectText, .crop, .underline, .strikeout, .note, .signature: nil
             }
         }
     }
