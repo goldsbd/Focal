@@ -23,6 +23,10 @@ address). `scripts/release.sh` makes the notarized DMG.
 - Video replaces QuickTime: hardware decode/HDR via AVPlayerView, passthrough trim (⌘T), loop, copy frame. The wheel over a
   movie is AVPlayerView's own scrub (measured: 20 ms per wheel line or trackpad point, not frame-snapped); ← → step exact
   frames.
+- **The hand moves the page.** In PDFs the hand tool drags the page (the user asked, 2026-12-20: it selected text) and the
+  **Select Text** tool (`i`) copies from it; Space-drag and middle-drag pan with any tool. Both work with the Markup bar hidden.
+- **Scroll bars are 50% thicker than the system's** everywhere (`ThickScroller`, 26 pt; CSS in rendered Markdown). New scroll
+  views call `useThickScrollers()`.
 - **PDFs as Preview does them**: page panel (⌥⌘2; reorder by drag, ⌫ deletes, drop files to insert, Contents tab),
   toolbar search (⌘G steps), Markup bar with PDF tools (highlight/underline/strike on selected text, pen, shapes,
   text box, note, signature, redaction, page crop), form filling, rotate, Print, password PDFs stay encrypted on save.
@@ -40,7 +44,7 @@ address). `scripts/release.sh` makes the notarized DMG.
 
 ```bash
 swift build                          # compile check
-swift test                           # unit tests (Swift Testing), ~60 tests, <1 s
+swift test                           # unit tests (Swift Testing), ~75 tests, <1 s
 scripts/install.sh                   # release build, ad-hoc signed, replaces the installed copy in /Applications (else ~/Applications); quits a running Focal gracefully, stops if it won't
 CONFIG=debug scripts/build-app.sh    # "Focal Dev.app" (bundle id ai.digitalzoo.focal.dev) for UI tests
 scripts/uitest.sh steps.json [log]   # drive Focal Dev through a JSON script (see below)
@@ -70,7 +74,7 @@ back and check its SHA-256 and `xcrun stapler validate`.
 | `Markup/` | Vector `Annotation`s in image-pixel coordinates, `AnnotationRenderer` (shared by screen and export), `MarkupState`, `MarkupAccessoryController` |
 | `Video/` | `VideoDocument`, `VideoViewController` (AVPlayerView, trim, loop), `VideoProbe` (codec, fps, HDR) |
 | `Text/` | `TextDocument` (owns the `NSTextStorage`; all text formats), `TextFormat`, `TextDecoding` (encoding/BOM/line endings both ways), `TextViewController` + `+Markdown` + `+Rich`, `ZoomableTextView`, `MarkdownRenderer` (cmark-gfm → HTML+CSS), `MarkdownPreview` (WKWebView) |
-| `Settings/`, `Support/` | SwiftUI Settings; `Prefs` (all UserDefaults keys), `Toast`, `InspectorController`, `DefaultApp`, `PasteboardImage`, `InEvent`, `Log` |
+| `Settings/`, `Support/` | SwiftUI Settings; `Prefs` (all UserDefaults keys), `Toast`, `ThickScroller` (and the shared drag-to-pan), `InspectorController`, `DefaultApp`, `PasteboardImage`, `InEvent`, `Log` |
 
 `Resources/Info.plist` document types drive what NSDocument can save and which class opens what: PNG/JPEG/HEIC/
 TIFF/BMP/GIF/TGA/SGI/ICNS/JPEG 2000, PDF, Markdown, Rich text, Plain text = **Editor**; other images, Illustrator,
@@ -92,7 +96,7 @@ matters**: Illustrator sits before "Image" (`.ai` conforms to `public.image` and
 - **Plain-text editor** has smart quotes, autocorrect, spell-check and link detection off: what you type is saved.
 - **The text scroll bar never auto-hides.** With classic scroll bars, a bar toggling mid-layout changed the width,
   re-wrapped lines and looped forever (a 4 KB tqdm log hung Focal at 1.7 GB; 10/10 → 0/10). `TextViewTests` guards it.
-  Sizing always reserves the legacy scroller width for the same reason.
+  Sizing always reserves `ThickScroller.width` for the same reason.
 - **Markdown** renders with apple/swift-cmark pinned at `exact: "0.9.0"` (GFM tables, task lists, autolinks,
   tagfilter, footnotes) into a WKWebView with **page JavaScript off**. The page is written to
   `$TMPDIR/FocalMarkdown/` and loaded with `loadFileURL(allowingReadAccessTo: "/")` plus a `<base href>`:
@@ -125,10 +129,19 @@ matters**: Illustrator sits before "Image" (`.ai` conforms to `public.image` and
   completion) left the window unedited and Save grey until the next mouse move. PDF text marks need two hops:
   `DispatchQueue.main.async` (PDFKit's tracking loop pulled a straight-posted event out mid-drag, selection half
   made), then `InEvent.perform`.
-- **PDF markup overlay** takes the mouse only for drawing tools or when a mark is under the pointer, so text
-  selection, links and form fields stay PDFKit's. Starting a search clears the selection (a stale match was
+- **PDF markup overlay** is a sibling *above* the PDF view, never its subview: PDFView's own gesture recognizers see a subview's
+  drags first, and a second or two after opening, once PDFKit has found a table on the page, its table-cell drag took them (hand and
+  drawing tools selected text). It takes plain left clicks for the hand and drawing tools and the middle button; text tools,
+  form fields, scroll bars, wheel and right-click stay PDFKit's, and a hand click follows links itself.
+  Starting a search clears the selection (a stale match was
   highlighted when the Highlight tool was picked). Redaction flattens those pages to pictures in the saved copy:
   a black box over live text would only hide it. Illustrator files are read-only (PDFKit would drop the AI data).
+- **Table-cell selections have null bounds** in PDFKit (so do lookups on that page or its copy): `PDFMarks.lineBoxes` gets the
+  boxes from a freshly parsed copy of the page, or Highlight marks nothing.
+- **Text opens and stays at its top margin**: `NSTextView` scrolls itself to its first character when resized (22 pt jump, guarded in
+  `ZoomableTextView.setFrameSize`), and lands thousands of points off if resized while joining the scroll view, so `loadView` settles
+  the width first.
+- **Thick scroll bars draw themselves**: AppKit draws the knob in private layers of the standard width, which cut a wider one off.
 - **Multi-page saving** copies untouched pages from the file (`CGImageDestinationAddImageFromSource`, metadata kept)
   and redraws only edited ones; undo first returns to the page it changes. Animations can't be edited, so a Save As
   of an animated GIF copies its frames.
@@ -155,7 +168,8 @@ drag scroll scrollText scrollVideo(dy, count, pixels) resize markup tool color d
 clipboard export js saveAs saveTo revert terminate quit`, and for PDFs (`UITestDriver+PDF`) `pdfDrag pdfClick` (page
 points, scrolled into view first) `search find goPage pages contents unlock endText setSignature sheetText`. `dump`
 writes the window state as JSON: frame, title, subtitle, edited, toast, Save enabled, toolbar, text, zoom, pages,
-annotations, PDF pages with their marks, 3D stats…
+annotations, PDF pages with their marks, 3D stats… `key` takes `"phase": "down"|"up"`, `pdfDrag` `"button": "middle"`, and
+`pdfZoom` sets a `scale`. End a run that edits with `quit`: `terminate` waits at the save prompt.
 
 - A binary started from the terminal is never made active; always launch via `open`.
 - Focal Dev's process is also named `Focal`: find it by path (`ps -axo pid=,comm=`), since `pgrep -x "Focal Dev"` matches nothing.
