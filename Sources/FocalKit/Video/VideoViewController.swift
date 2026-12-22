@@ -4,12 +4,13 @@ import UniformTypeIdentifiers
 
 /// Video window content: Apple's player view (hardware decode, HDR/EDR, frame stepping, speed, PiP)
 /// plus QuickTime's Trim (⌘T, saved as a lossless passthrough copy), Loop, and Copy Frame.
-final class VideoViewController: NSViewController, ViewerContent, NSMenuItemValidation {
+final class VideoViewController: NSViewController, ViewerContent, NSMenuItemValidation, @preconcurrency AVPlayerViewDelegate {
     let document: VideoDocument
     private let playerView = AVPlayerView()
     private let message = NSTextField(wrappingLabelWithString: "")
     private var player: AVPlayer?
     private var endObserver: NSObjectProtocol?
+    private var autoHide: VideoControlsAutoHide?
     private var isLooping = Prefs.videoLoop
     private var naturalSize: CGSize?
     /// The real video size is known (an unplayable file only has a placeholder size: don't lock to that).
@@ -44,6 +45,7 @@ final class VideoViewController: NSViewController, ViewerContent, NSMenuItemVali
             message.centerYAnchor.constraint(equalTo: playerView.centerYAnchor),
             message.widthAnchor.constraint(lessThanOrEqualTo: playerView.widthAnchor, constant: -40),
         ])
+        playerView.delegate = self
         view = playerView
         startPlayer()
     }
@@ -77,8 +79,12 @@ final class VideoViewController: NSViewController, ViewerContent, NSMenuItemVali
         }
         playerView.player = player
         self.player = player
+        autoHide = VideoControlsAutoHide(playerView: playerView, player: player)
         if Prefs.videoAutoplay { player.play() }
     }
+
+    func playerViewWillEnterFullScreen(_ playerView: AVPlayerView) { autoHide?.isSuspended = true }
+    func playerViewDidExitFullScreen(_ playerView: AVPlayerView) { autoHide?.isSuspended = false }
 
     private func reachedEnd() {
         guard isLooping, let player else { return }
@@ -119,6 +125,8 @@ final class VideoViewController: NSViewController, ViewerContent, NSMenuItemVali
     }
 
     func teardown() {
+        autoHide?.stop()
+        autoHide = nil
         player?.pause()
         playerView.player = nil
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
@@ -159,7 +167,9 @@ final class VideoViewController: NSViewController, ViewerContent, NSMenuItemVali
 
     @objc func trimMovie(_ sender: Any?) {
         guard playerView.canBeginTrimming else { NSSound.beep(); return }
+        autoHide?.isSuspended = true
         playerView.beginTrimming { [weak self] result in
+            Task { @MainActor in self?.autoHide?.isSuspended = false }
             guard result == .okButton else { return }
             Task { @MainActor in self?.saveTrimmedCopy() }
         }

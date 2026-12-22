@@ -111,6 +111,16 @@ enum UITestDriver {
             for _ in 0..<(step["count"] as? Int ?? 1) {
                 scroll(dy: step["dy"] as? Double ?? 1, at: center, in: window, units: step["pixels"] as? Bool ?? false ? .pixel : .line)
             }
+        case "videoUnderPointer":
+            // Moves the window, not the person's pointer: "controls" puts the control bar under it, anything else moves the window clear.
+            guard let video = wc?.content as? VideoViewController, let window = video.view.window else { return }
+            let mouse = NSEvent.mouseLocation
+            var origin = NSPoint(x: mouse.x > 1000 ? mouse.x - window.frame.width - 100 : mouse.x + 100, y: window.frame.minY)
+            if step["part"] as? String == "controls", let bar = VideoControlsAutoHide.controls(in: video.view)?.subviews.first {
+                let middle = window.convertPoint(toScreen: bar.convert(NSPoint(x: bar.bounds.midX, y: bar.bounds.midY + 5), to: nil))
+                origin = NSPoint(x: window.frame.minX + mouse.x - middle.x, y: window.frame.minY + mouse.y - middle.y)
+            }
+            window.setFrameOrigin(origin)
         case "scrollText":
             // ⌘ + wheel over a text window (zoom), or a plain wheel (scroll) when "command" is false.
             guard let text = wc?.content as? TextViewController, let window = text.view.window else { return }
@@ -320,6 +330,7 @@ enum UITestDriver {
             if let video = wc.content as? VideoViewController {
                 d["videoTime"] = video.playbackTime ?? -1
                 d["videoRate"] = Double(video.playbackRate)
+                d["videoControlsAlpha"] = VideoControlsAutoHide.controls(in: video.view).map { Double($0.alphaValue) } ?? -1
             }
             if let image, image.document.pageCount > 1 {
                 d["page"] = image.document.page
